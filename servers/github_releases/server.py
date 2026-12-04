@@ -5,11 +5,16 @@ from typing import Annotated
 import httpx
 from pydantic import BaseModel, Field
 
-from mcp.server import MCPServer
+from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 
-mcp = MCPServer("c-radar-github-releases")
+mcp = MCPServer(
+    "c-radar-github-releases",
+    version="0.2.0",
+    # the tool list only changes when i deploy, so clients may keep it for an hour instead of asking every time
+    cache_hints={"tools/list": CacheHint(ttl_ms=60 * 60 * 1000, scope="public")},
+)
 
 GITHUB_API = "https://api.github.com"
 
@@ -70,6 +75,12 @@ async def why_not_found(client: httpx.AsyncClient, canonical: str, include_prere
         return explain_failure(repo_response, canonical)
     if include_prereleases:
         return f"{canonical} exists but has no releases yet."
+    # /releases/latest skips prereleases, so look at the full list before saying which case it is
+    list_response = await client.get(f"/repos/{canonical}/releases", params={"per_page": 1})
+    if list_response.status_code == 200 and list_response.json():
+        return f"{canonical} has no stable release, only prereleases: try include_prereleases=true."
+    if list_response.status_code == 200:
+        return f"{canonical} exists but has no releases yet. A git tag alone is not a GitHub release."
     return f"{canonical} exists but has no stable release. It may have prereleases: try include_prereleases=true."
 
 
@@ -90,15 +101,16 @@ def to_release(data: dict, fallback: str) -> Release:
     )
 
 
-@mcp.tool()
+# the description is passed here rather than as a docstring:
+# a docstring keeps its indentation, and the model would read those spaces too
+@mcp.tool(
+    description="Get the most recent release of a GitHub repository: tag, date and link. "
+    "By default only stable releases count. Set include_prereleases to also see betas and release candidates."
+)
 async def get_latest_release(
     repo: Annotated[str, Field(pattern=REPO_PATTERN, description="'owner/name' or a github.com link, e.g. 'modelcontextprotocol/python-sdk'")],
     include_prereleases: Annotated[bool, Field(description="also count betas and release candidates")] = False,
 ) -> Release:
-    """Get the most recent release of a GitHub repository: tag, date and link.
-
-    By default only stable releases count. Set include_prereleases to also see betas and release candidates.
-    """
     canonical = normalize_repo(repo)
 
     async with make_client() as client:
@@ -125,4 +137,18 @@ async def get_latest_release(
 
 
 if __name__ == "__main__":
-    mcp.run()
+    # stdio by default: the Inspector or Claude starts the server itself, same machine only
+    # http to reach it over the network: MCP_TRANSPORT=http MCP_PORT=8001 python server.py
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport == "http":
+        mcp.run(
+            "streamable-http",
+            host=os.environ.get("MCP_HOST", "127.0.0.1"),  # 127.0.0.1 = this machine only, 0.0.0.0 = reachable from outside
+            port=int(os.environ.get("MCP_PORT", "8000")),
+            # no sessions even for old clients that still send initialize, so any copy can answer any request
+            stateless_http=True,
+        )
+    elif transport == "stdio":
+        mcp.run()
+    else:
+        raise SystemExit(f"MCP_TRANSPORT must be 'stdio' or 'http', got '{transport}'")

@@ -131,3 +131,29 @@ async def test_tool_contract_seen_by_the_model():
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_description_has_no_leftover_indentation():
+    async with Client(server.mcp) as client:
+        tool = (await client.list_tools()).tools[0]
+    assert "    " not in tool.description
+    assert not tool.description.endswith((" ", "\n"))
+
+
+@pytest.mark.anyio
+async def test_repo_with_no_releases_at_all_says_so():
+    result = await call({"repo": "some/repo"}, {"/repos/some/repo": (200, {"full_name": "some/repo"}, {}),
+                                               "/repos/some/repo/releases": (200, [], {})})
+    assert result.is_error
+    assert "no releases yet" in text_of(result)
+    assert "prereleases" not in text_of(result)
+
+
+@pytest.mark.anyio
+async def test_repo_with_only_prereleases_says_so():
+    beta = dict(RELEASE, tag_name="v0.1.0b1", prerelease=True)
+    result = await call({"repo": "some/repo"}, {"/repos/some/repo": (200, {"full_name": "some/repo"}, {}),
+                                               "/repos/some/repo/releases": (200, [beta], {})})
+    assert result.is_error
+    assert "only prereleases" in text_of(result)
