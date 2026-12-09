@@ -1,3 +1,4 @@
 mcp==2.3.0
 httpx
 pytest
+psycopg[binary]==3.3.10

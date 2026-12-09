@@ -93,6 +93,7 @@ async def test_responds_with_status_404_raises_github_error():
             await conditional.fetch_with_etag(client, "/repos/a/b/releases/latest", None)
 
     assert error.value.status == 404
+    assert error.value.response.status_code == 404
     
 @pytest.mark.anyio
 async def test_reponds_with_status_200_with_no_etag():

@@ -17,8 +17,9 @@ class FetchResult:
     
     
 class GithubError(Exception):
-    def __init__(self, status_code, path):
-        self.status = status_code
+    def __init__(self, response, path):
+        self.response = response
+        self.status = response.status_code
         self.path = path
     
     def __str__(self):
@@ -39,4 +40,4 @@ async def fetch_with_etag(client: httpx.AsyncClient, path: str, etag: str | None
         return FetchResult(resp.status_code, resp.headers.get("etag", etag), None, changed=False)
     
     
-    raise GithubError(resp.status_code, path)
+    raise GithubError(resp, path)

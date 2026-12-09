@@ -4,7 +4,9 @@ One place for AI news. ai-radar collects new releases, papers, models and blog p
 from many sources, links the ones that belong together, and answers questions about
 them with sources. Built to learn MCP, A2A and agentic design patterns hands-on.
 
-Status: **v0.2.0.** One stateless MCP server (GitHub releases), over stdio or HTTP.
+Status: **v0.3.0.** One stateless MCP server (GitHub releases), over stdio or HTTP,
+with a shared Postgres store so no copy downloads an unchanged release twice.
+
 Article: [MCP dropped sessions. My debugging tool didn't.](https://chaimagharbi.com/writing/stateless-mcp-server/)
 
 ## Demo
@@ -39,11 +41,21 @@ and no session id:
 
 ![HTTP headers](docs/img/06-http-headers.png)
 
+**Shared store, conditional requests.** The server keeps nothing between calls, so the last
+answer from GitHub lives in one Postgres table that every copy reads and writes. Each call
+sends the stored fingerprint of the answer (its ETag). Copy A gets the full release (200);
+copy B asks for the same release, GitHub answers 304 "unchanged" with no body, and copy B
+answers from the row copy A saved: `fetched_at` stays, `checked_at` moves.
+
+![Shared store](docs/img/07-shared-store.png)
+
 ## Run it
 
     python -m venv .venv && source .venv/bin/activate
     pip install -r requirements.txt
-    python -m pytest -q
+    docker compose up -d                  # Postgres 18, on 127.0.0.1 only
+    export DATABASE_URL=postgresql://radar:radar@127.0.0.1:5432/radar
+    python -m pytest -q                   # store tests skip themselves without DATABASE_URL
     npx @modelcontextprotocol/inspector@2.16.0
 
 ### Over stdio
@@ -61,9 +73,10 @@ then **Settings → Protocol Era → modern**.
 
 The server listens on `127.0.0.1` (this machine only). Don't expose it before it has authentication.
 
-### Two-copies demo
+### Two-copies demos
 
-    bash demos/stateless/two_copies.sh
+    bash demos/stateless/two_copies.sh           # any copy answers any request
+    bash demos/shared_store/two_copies_cache.sh  # copy B gets a 304 for what copy A fetched
 
 ### Settings
 
@@ -72,11 +85,12 @@ The server listens on `127.0.0.1` (this machine only). Don't expose it before it
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `MCP_HOST` | `127.0.0.1` | address to listen on over HTTP |
 | `MCP_PORT` | `8000` | port to listen on over HTTP |
-| `GITHUB_TOKEN` | none | raises GitHub's limit from 60 to 5,000 requests an hour |
+| `GITHUB_TOKEN` | none | raises GitHub's limit from 60 to 5,000 requests an hour, and makes 304 answers free |
+| `DATABASE_URL` | none, required | the shared store, e.g. `postgresql://radar:radar@127.0.0.1:5432/radar` (dev only) |
 
 ## Pinned versions
 
-MCP spec `2026-07-28` · `mcp==2.3.0` · MCP Inspector `2.16.0`
+MCP spec `2026-07-28` · `mcp==2.3.0` · MCP Inspector `2.16.0` · Postgres `18.7` · `psycopg[binary]==3.3.10`
 
 ## License
 

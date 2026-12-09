@@ -4,6 +4,13 @@ import pytest
 from mcp.client import Client
 
 import server
+from fake_store import MemoryStore
+
+
+@pytest.fixture(autouse=True)
+def fresh_store():
+    server.store = MemoryStore()
+    return server.store
 
 
 # a fake github: each test says what github should answer for which path
@@ -157,3 +164,77 @@ async def test_repo_with_only_prereleases_says_so():
                                                "/repos/some/repo/releases": (200, [beta], {})})
     assert result.is_error
     assert "only prereleases" in text_of(result)
+
+
+# --- the shared store (ADR-0003): what is remembered between calls ---
+
+LATEST = "/repos/a/b/releases/latest"
+
+
+@pytest.fixture
+def no_token(monkeypatch):
+    # with GITHUB_TOKEN in the shell, the identity would not be "anonymous"
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+
+@pytest.mark.anyio
+async def test_first_call_saves_etag_and_body(fresh_store, no_token):
+    result = await call({"repo": "a/b"}, {LATEST: (200, RELEASE, {"etag": 'W/"abc"'})})
+
+    assert not result.is_error
+    assert result.structured_content["tag"] == "v2.3.0"
+    row = await fresh_store.get("anonymous", LATEST)
+    assert row.etag == 'W/"abc"'
+    assert row.body == RELEASE
+
+
+@pytest.mark.anyio
+async def test_304_answers_from_the_store(fresh_store, no_token):
+    await fresh_store.save("anonymous", LATEST, 'W/"abc"', RELEASE)   # as if an earlier call happened
+    seen = []
+
+    def github_says_unchanged(request):
+        seen.append(request)
+        return httpx.Response(304, headers={"etag": '"abc"'})        # no body, like the real one
+
+    server.http_transport = httpx.MockTransport(github_says_unchanged)
+    async with Client(server.mcp) as client:
+        result = await client.call_tool("get_latest_release", {"repo": "a/b"})
+
+    assert not result.is_error
+    assert result.structured_content["tag"] == "v2.3.0"                # the body came from the store
+    assert len(seen) == 1
+    assert seen[0].headers["if-none-match"] == 'W/"abc"'              # the stored ETag was sent
+    assert (await fresh_store.get("anonymous", LATEST)).etag == '"abc"'  # and GitHub's current one kept
+
+
+@pytest.mark.anyio
+async def test_rows_are_per_identity(fresh_store, monkeypatch):
+    # Exercise 1: an ETag only works for the identity that received it
+    monkeypatch.setenv("GITHUB_TOKEN", "token_one")
+    await call({"repo": "a/b"}, {LATEST: (200, RELEASE, {"etag": '"one"'})})
+    monkeypatch.setenv("GITHUB_TOKEN", "token_two")
+    await call({"repo": "a/b"}, {LATEST: (200, RELEASE, {"etag": '"two"'})})
+
+    assert len(fresh_store.rows) == 2
+    assert all("token_" not in identity for identity, _ in fresh_store.rows)   # the token itself is never stored
+
+
+@pytest.mark.anyio
+async def test_github_error_does_not_touch_the_store(fresh_store, no_token):
+    await fresh_store.save("anonymous", LATEST, '"abc"', RELEASE)
+    result = await call({"repo": "a/b"}, {LATEST: (403, {"message": "rate limit"}, {"x-ratelimit-remaining": "0"})})
+
+    assert result.is_error
+    assert (await fresh_store.get("anonymous", LATEST)).etag == '"abc"'
+
+
+@pytest.mark.anyio
+async def test_prereleases_are_cached_under_their_own_path(fresh_store, no_token):
+    rc = {**RELEASE, "tag_name": "v2.4.0rc1", "prerelease": True}
+    result = await call({"repo": "a/b", "include_prereleases": True},
+                        {"/repos/a/b/releases": (200, [rc], {"etag": '"list"'})})
+
+    assert result.structured_content["tag"] == "v2.4.0rc1"
+    assert (await fresh_store.get("anonymous", "/repos/a/b/releases?per_page=5")).etag == '"list"'
+    assert await fresh_store.get("anonymous", LATEST) is None     # the stable path is a different row

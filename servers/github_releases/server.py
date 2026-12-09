@@ -8,10 +8,13 @@ from pydantic import BaseModel, Field
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from conditional import GithubError, fetch_with_etag
+from store import Store, identity_of
+
 
 mcp = MCPServer(
     "c-radar-github-releases",
-    version="0.2.0",
+    version="0.3.0",
     # the tool list only changes when i deploy, so clients may keep it for an hour instead of asking every time
     cache_hints={"tools/list": CacheHint(ttl_ms=60 * 60 * 1000, scope="public")},
 )
@@ -25,6 +28,17 @@ REPO_PATTERN = r"^\s*(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)?(
 # tests swap this for a fake github, the real server leaves it as None
 http_transport = None
 
+store = None   # the tests swap this for MemoryStore, like http_transport above
+
+async def get_store():
+    global store
+    if store is None:
+        url = os.environ.get("DATABASE_URL")
+        if not url:
+            raise ToolError("DATABASE_URL is not set: run docker compose up -d")
+        store = Store(url)
+        await store.setup()
+    return store
 
 class Release(BaseModel):
     repo: str  # canonical owner/name, lowercase, so i can see the normalizing worked
@@ -101,6 +115,24 @@ def to_release(data: dict, fallback: str) -> Release:
     )
 
 
+async def fetch_cached(client: httpx.AsyncClient, path: str, canonical: str, include_prereleases: bool) -> dict | list:
+    """Ask GitHub "changed since my copy?" and answer from the shared store when it says no (ADR-0003)."""
+    identity = identity_of(os.environ.get("GITHUB_TOKEN"))
+    cache = await get_store()
+    row = await cache.get(identity, path)
+    try:
+        result = await fetch_with_etag(client, path, row.etag if row else None)
+    except GithubError as err:
+        if err.status == 404:
+            raise ToolError(await why_not_found(client, canonical, include_prereleases))
+        raise ToolError(explain_failure(err.response, canonical))
+    if result.changed:
+        await cache.save(identity, path, result.etag, result.body)
+        return result.body
+    await cache.touch(identity, path, result.etag)
+    return row.body
+
+
 # the description is passed here rather than as a docstring:
 # a docstring keeps its indentation, and the model would read those spaces too
 @mcp.tool(
@@ -113,19 +145,14 @@ async def get_latest_release(
 ) -> Release:
     canonical = normalize_repo(repo)
 
+    if include_prereleases:
+        # /releases/latest skips prereleases, so read the list and take the newest one
+        path = f"/repos/{canonical}/releases?per_page=5"
+    else:
+        path = f"/repos/{canonical}/releases/latest"
+
     async with make_client() as client:
-        if include_prereleases:
-            # /releases/latest skips prereleases, so read the list and take the newest one
-            response = await client.get(f"/repos/{canonical}/releases", params={"per_page": 5})
-        else:
-            response = await client.get(f"/repos/{canonical}/releases/latest")
-
-        if response.status_code == 404:
-            raise ToolError(await why_not_found(client, canonical, include_prereleases))
-        if response.status_code != 200:
-            raise ToolError(explain_failure(response, canonical))
-
-        data = response.json()
+        data = await fetch_cached(client, path, canonical, include_prereleases)
         if include_prereleases:
             # drafts only show up with a token, skip them anyway
             published = [r for r in data if not r.get("draft")]
