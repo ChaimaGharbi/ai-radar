@@ -85,7 +85,7 @@ The server listens on `127.0.0.1` (this machine only). Don't expose it before it
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `MCP_HOST` | `127.0.0.1` | address to listen on over HTTP |
 | `MCP_PORT` | `8000` | port to listen on over HTTP |
-| `GITHUB_TOKEN` | none | raises GitHub's limit from 60 to 5,000 requests an hour, and makes 304 answers free |
+| `RADAR_GITHUB_TOKEN` | none | raises GitHub's limit from 60 to 5,000 requests an hour, and makes 304 answers free |
 | `DATABASE_URL` | none, required | the shared store, e.g. `postgresql://radar:radar@127.0.0.1:5432/radar` (dev only) |
 
 ## Pinned versions

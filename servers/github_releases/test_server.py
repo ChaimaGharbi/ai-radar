@@ -173,8 +173,8 @@ LATEST = "/repos/a/b/releases/latest"
 
 @pytest.fixture
 def no_token(monkeypatch):
-    # with GITHUB_TOKEN in the shell, the identity would not be "anonymous"
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    # with RADAR_GITHUB_TOKEN in the shell, the identity would not be "anonymous"
+    monkeypatch.delenv("RADAR_GITHUB_TOKEN", raising=False)
 
 
 @pytest.mark.anyio
@@ -211,9 +211,9 @@ async def test_304_answers_from_the_store(fresh_store, no_token):
 @pytest.mark.anyio
 async def test_rows_are_per_identity(fresh_store, monkeypatch):
     # Exercise 1: an ETag only works for the identity that received it
-    monkeypatch.setenv("GITHUB_TOKEN", "token_one")
+    monkeypatch.setenv("RADAR_GITHUB_TOKEN", "token_one")
     await call({"repo": "a/b"}, {LATEST: (200, RELEASE, {"etag": '"one"'})})
-    monkeypatch.setenv("GITHUB_TOKEN", "token_two")
+    monkeypatch.setenv("RADAR_GITHUB_TOKEN", "token_two")
     await call({"repo": "a/b"}, {LATEST: (200, RELEASE, {"etag": '"two"'})})
 
     assert len(fresh_store.rows) == 2

@@ -1,0 +1,46 @@
+# Seed list for the nightly collector: one owner/name per line, '#' starts a comment.
+# Proposed by Claude on 2026-12-11, to be cut by me. A missing or renamed repo is reported, never fatal.
+
+# protocols the radar is built on
+modelcontextprotocol/python-sdk
+modelcontextprotocol/typescript-sdk
+modelcontextprotocol/inspector
+a2aproject/A2A
+a2aproject/a2a-python
+
+# model providers' SDKs
+openai/openai-python
+anthropics/anthropic-sdk-python
+googleapis/python-genai
+
+# agent frameworks
+langchain-ai/langchain
+langchain-ai/langgraph
+run-llama/llama_index
+microsoft/autogen
+crewAIInc/crewAI
+pydantic/pydantic-ai
+huggingface/smolagents
+
+# training and fine-tuning
+pytorch/pytorch
+huggingface/transformers
+huggingface/peft
+huggingface/trl
+unslothai/unsloth
+deepspeedai/DeepSpeed
+
+# inference and serving
+vllm-project/vllm
+sgl-project/sglang
+NVIDIA/TensorRT-LLM
+ollama/ollama
+huggingface/text-generation-inference
+BerriAI/litellm
+
+# image and other models
+huggingface/diffusers
+
+# ops around models
+mlflow/mlflow
+ray-project/ray
