@@ -1,4 +1,4 @@
 mcp==2.3.0
-httpx
-pytest
+httpx==0.29.0
+pytest==9.2.0
 psycopg[binary]==3.3.10
