@@ -84,10 +84,41 @@ def anyio_backend():
     return "asyncio"
 
 
+class MemoryPaperStore:
+    """Same methods as PaperStore. `covered` decides whether the tool may answer from here."""
+    def __init__(self, covered=False, rows=None):
+        self.covered = covered
+        self.rows = rows or []
+        self.saved = []
+        self.coverage = []
+
+    async def setup(self):
+        pass
+
+    async def covers(self, category, first, last):
+        return self.covered
+
+    async def search(self, category, first, last, keywords, limit):
+        return self.rows[:limit], len(self.rows)
+
+    async def save_papers(self, papers):
+        self.saved += papers
+        return len(papers)
+
+    async def record_coverage(self, category, day, total, collected):
+        self.coverage.append((category, day, total, collected))
+
+
 @pytest.fixture(autouse=True)
 def fresh_source():
     server.source = MemorySource()
+    server.store = MemoryPaperStore()
     return server.source
+
+
+@pytest.fixture
+def paper_store():
+    return server.store
 
 
 def fake_arxiv(status=200, body=FEED, seen=None):
@@ -168,7 +199,7 @@ async def test_tool_returns_papers(fresh_source):
     assert not result.is_error
     out = result.structured_content
     assert out["total_matching"] == 137
-    assert out["from_cache"] is False
+    assert out["source"] == "live"
     assert out["papers"][0]["title"] == "Agents That Remember"
     assert out["papers"][1]["authors"] == ["A", "B", "C", "D", "E", "and 2 more"]
     params = seen[0].url.params
@@ -181,7 +212,7 @@ async def test_second_call_comes_from_cache(fresh_source):
     await call({"category": "cs.CL"}, fake_arxiv())
     result = await call({"category": "cs.CL"}, fake_arxiv(status=500))   # arXiv would fail now
     assert not result.is_error
-    assert result.structured_content["from_cache"] is True
+    assert result.structured_content["source"] == "live (cached)"
     assert fresh_source.requests == 1
 
 
@@ -192,12 +223,46 @@ async def test_different_question_is_not_the_cache(fresh_source):
     assert fresh_source.requests == 2
 
 
+@pytest.fixture
+def no_sleep(monkeypatch):
+    waits = []
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(arxiv.asyncio, "sleep", fake_sleep)
+    return waits
+
+
 @pytest.mark.anyio
-async def test_arxiv_failure_is_a_tool_error(fresh_source):
+async def test_arxiv_failure_is_a_tool_error(fresh_source, no_sleep):
     result = await call({"category": "cs.CL"}, fake_arxiv(status=503))
     assert result.is_error
-    assert "arXiv answered 503" in result.content[0].text
+    text = result.content[0].text
+    assert "arXiv answered 503 after 3 attempts" in text
+    assert "Do not call this tool again" in text                       # the model must not retry it
+    assert fresh_source.requests == 3
     assert fresh_source.rows == {}                                     # a failure is never cached
+
+
+@pytest.mark.anyio
+async def test_busy_then_ok_is_retried_by_the_tool(fresh_source, no_sleep):
+    answers = iter([httpx.Response(429, headers={"retry-after": "7"}), httpx.Response(200, content=FEED)])
+    result = await call({"category": "cs.CL"}, httpx.MockTransport(lambda r: next(answers)))
+    assert not result.is_error
+    assert fresh_source.requests == 2
+    assert no_sleep == [7.0]                                           # waited as long as arXiv asked
+
+
+@pytest.mark.anyio
+async def test_other_errors_are_not_retried(fresh_source, no_sleep):
+    result = await call({"category": "cs.CL"}, fake_arxiv(status=400))
+    assert result.is_error
+    assert fresh_source.requests == 1 and no_sleep == []
+
+
+def test_retry_wait_without_header_grows_and_is_capped():
+    plain = httpx.Response(429)
+    assert [arxiv.retry_wait(plain, n) for n in (1, 2, 3, 4)] == [5.0, 10.0, 20.0, 30.0]
+    assert arxiv.retry_wait(httpx.Response(429, headers={"retry-after": "600"}), 1) == 30.0
 
 
 @pytest.mark.anyio
@@ -214,6 +279,69 @@ async def test_long_summary_is_cut(fresh_source):
     long_feed = FEED.replace(b"We study memory", b"word " * 300)
     result = await call({"category": "cs.CL"}, fake_arxiv(body=long_feed))
     assert len(result.structured_content["papers"][0]["summary"]) <= 601
+
+
+# --- answering from the radar's store (ADR-0007) ---
+
+@pytest.mark.anyio
+async def test_covered_question_is_answered_from_the_store_without_arxiv(fresh_source):
+    stored = arxiv.parse_feed(FEED)[0]
+    server.store = MemoryPaperStore(covered=True, rows=[arxiv.asdict(p) for p in stored])
+    result = await call({"category": "cs.CL"}, fake_arxiv(status=429))     # arXiv refusing: doesn't matter
+    assert not result.is_error
+    out = result.structured_content
+    assert out["source"] == "store"
+    assert out["papers"][0]["title"] == "Agents That Remember"
+    assert fresh_source.requests == 0
+
+
+@pytest.mark.anyio
+async def test_uncovered_question_goes_live_and_is_saved(fresh_source, paper_store):
+    result = await call({"category": "cs.RO"}, fake_arxiv())
+    assert result.structured_content["source"] == "live"
+    assert fresh_source.requests == 1
+    assert [p.id for p in paper_store.saved] == ["2612.01234", "2612.00999"]   # the store grows
+
+
+def test_window_is_whole_days_both_included():
+    assert arxiv.window(3, NOW) == (datetime(2026, 12, 8).date(), datetime(2026, 12, 11).date())
+
+
+# --- collecting one day completely, page by page ---
+
+def feed_page(ids, total):
+    entries = "".join(
+        f"<entry><id>http://arxiv.org/abs/{i}v1</id><title>Paper {i}</title><summary>s</summary>"
+        f"<published>2026-12-10T10:00:00Z</published><updated>2026-12-10T10:00:00Z</updated>"
+        f"<author><name>A</name></author></entry>" for i in ids)
+    return (f'<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">'
+            f"<opensearch:totalResults>{total}</opensearch:totalResults>{entries}</feed>").encode()
+
+
+@pytest.mark.anyio
+async def test_collect_day_pages_until_everything_is_saved(fresh_source, paper_store):
+    pages = {"0": feed_page(["2612.1", "2612.2"], 3), "2": feed_page(["2612.3"], 3)}
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.params)
+        return httpx.Response(200, content=pages[request.url.params["start"]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        total, collected, new = await arxiv.collect_day(client, fresh_source, paper_store, "cs.CL",
+                                                        datetime(2026, 12, 10).date(), page_size=2)
+    assert (total, collected, new) == (3, 3, 3)
+    assert [p["start"] for p in seen] == ["0", "2"]
+    assert seen[0]["search_query"] == "cat:cs.CL AND submittedDate:[202612100000 TO 202612102359]"
+    assert paper_store.coverage == [("cs.CL", datetime(2026, 12, 10).date(), 3, 3)]
+
+
+@pytest.mark.anyio
+async def test_collect_day_failure_records_no_coverage(fresh_source, paper_store, no_sleep):
+    async with httpx.AsyncClient(transport=fake_arxiv(status=429)) as client:
+        with pytest.raises(arxiv.ArxivError):
+            await arxiv.collect_day(client, fresh_source, paper_store, "cs.CL", datetime(2026, 12, 10).date())
+    assert paper_store.coverage == []
 
 
 # --- Postgres: cache rows and the shared 3-second wait ---
@@ -249,3 +377,62 @@ async def test_two_copies_share_the_wait():
         await asyncio.gather(a.polite_get(client, {}), b.polite_get(client, {}))
     assert len(started) == 2
     assert abs(started[1] - started[0]) >= 0.45     # the second waited for the first, across copies
+
+
+# --- Postgres: the store's coverage rule and keyword search ---
+
+sys_path_common = str(__import__("pathlib").Path(__file__).resolve().parents[2] / "common")
+if sys_path_common not in __import__("sys").path:
+    __import__("sys").path.insert(0, sys_path_common)
+import items  # noqa: E402
+
+DAY = datetime(2026, 12, 10).date()
+
+
+@pytest.fixture
+async def real_store():
+    store = items.PaperStore(URL)
+    await store.setup()
+    async with await __import__("psycopg").AsyncConnection.connect(URL, autocommit=True) as conn:
+        await conn.execute("TRUNCATE items, arxiv_coverage")
+    return store
+
+
+@pytest.mark.anyio
+@needs_db
+async def test_coverage_needs_every_day_complete(real_store):
+    await real_store.record_coverage("cs.CL", DAY, 10, 10)
+    assert await real_store.covers("cs.CL", DAY, DAY)
+    assert not await real_store.covers("cs.CL", DAY - __import__("datetime").timedelta(days=1), DAY)   # a day missing
+    assert not await real_store.covers("cs.RO", DAY, DAY)                                             # not collected
+    await real_store.record_coverage("cs.CL", DAY, 300, 200)                                          # incomplete now
+    assert not await real_store.covers("cs.CL", DAY, DAY)
+
+
+@pytest.mark.anyio
+@needs_db
+async def test_old_early_collection_is_not_coverage(real_store):
+    from datetime import timedelta
+    day = datetime.now(timezone.utc).date() - timedelta(days=3)
+    await real_store.record_coverage("cs.CL", day, 10, 10)
+    async with await __import__("psycopg").AsyncConnection.connect(URL, autocommit=True) as conn:
+        # complete, but collected only one day after that day, and that was two days ago:
+        # too early to trust (late papers), too old to count as fresh
+        await conn.execute("UPDATE arxiv_coverage SET collected_at = now() - interval '2 days'")
+    assert not await real_store.covers("cs.CL", day, day)
+    async with await __import__("psycopg").AsyncConnection.connect(URL, autocommit=True) as conn:
+        await conn.execute("UPDATE arxiv_coverage SET collected_at = now() - interval '1 hour'")
+    assert await real_store.covers("cs.CL", day, day)                     # fresh: counts
+
+
+@pytest.mark.anyio
+@needs_db
+async def test_store_search_finds_word_forms_and_cross_listed_papers(real_store):
+    papers, _ = arxiv.parse_feed(FEED)
+    await real_store.save_papers(papers)
+    first, last = datetime(2026, 12, 9).date(), datetime(2026, 12, 9).date()
+    found, total = await real_store.search("cs.AI", first, last, "agent", 10)    # "Agents That Remember", cross-listed
+    assert total == 1 and found[0]["id"] == "2612.01234"
+    assert (await real_store.search("cs.AI", first, last, "robots", 10))[1] == 0
+    assert (await real_store.search("cs.LG", first, last, None, 10))[1] == 1     # no keywords: the whole day
+    assert (await real_store.search("cs.CL", DAY, DAY, None, 10))[1] == 0        # another day

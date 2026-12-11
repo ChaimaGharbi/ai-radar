@@ -10,7 +10,7 @@ arXiv is not GitHub (ADR-0004):
 import asyncio
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import psycopg
@@ -26,6 +26,9 @@ NS = {
 CATEGORY_PATTERN = r"^[a-z-]+(\.[A-Za-z-]+)?$"            # cs.AI, cs.CL, stat.ML, quant-ph
 KEYWORDS_PATTERN = r"^[A-Za-z0-9 \-]{0,100}$"           # nothing that changes the query's meaning
 MIN_INTERVAL_S = 3.0
+RETRY_STATUSES = (429, 503)   # arXiv busy: worth waiting for
+MAX_ATTEMPTS = 3
+MAX_WAIT_S = 30.0
 FRESH_FOR = timedelta(hours=6)
 
 SCHEMA = """
@@ -72,11 +75,16 @@ def build_query(category: str, keywords: str | None, days: int, now: datetime) -
     if keywords and not re.match(KEYWORDS_PATTERN, keywords):
         raise ValueError(f"keywords may only contain letters, digits, spaces and '-': {keywords!r}")
     # whole days in UTC, so the same question asked twice in a day is the same query (and cache row)
-    end = now.astimezone(timezone.utc).replace(hour=23, minute=59, second=0, microsecond=0)
-    start = (end - timedelta(days=days)).replace(hour=0, minute=0)
-    parts = [f"cat:{category}", f"submittedDate:[{start:%Y%m%d%H%M} TO {end:%Y%m%d%H%M}]"]
+    first, last = window(days, now)
+    parts = [f"cat:{category}", f"submittedDate:[{first:%Y%m%d}0000 TO {last:%Y%m%d}2359]"]
     parts += [f"all:{word}" for word in (keywords or "").split()]
     return " AND ".join(parts)
+
+
+def window(days: int, now: datetime) -> tuple[date, date]:
+    """"The last N days" as whole UTC days: from N days ago to today, both included."""
+    today = now.astimezone(timezone.utc).date()
+    return today - timedelta(days=days), today
 
 
 def _text(entry, path: str) -> str:
@@ -165,6 +173,15 @@ class ArxivSource:
                 await conn.commit()
 
 
+def retry_wait(response: httpx.Response, attempt: int) -> float:
+    """Retry-After in seconds if arXiv sends one, otherwise 5 s, 10 s... capped at 30 s."""
+    try:
+        wait = float(response.headers["retry-after"])
+    except (KeyError, ValueError):
+        wait = 5.0 * 2 ** (attempt - 1)
+    return min(wait, MAX_WAIT_S)
+
+
 async def recent_papers(client: httpx.AsyncClient, source, category: str, keywords: str | None,
                         days: int, max_results: int, now: datetime | None = None) -> tuple[list[Paper], int, bool]:
     """Returns (papers, total matching, came_from_cache)."""
@@ -173,12 +190,38 @@ async def recent_papers(client: httpx.AsyncClient, source, category: str, keywor
     hit = await source.cached(key)
     if hit is not None:
         return hit[0], hit[1], True
-    response = await source.polite_get(client, {
-        "search_query": query, "start": 0, "max_results": max_results,
-        "sortBy": "submittedDate", "sortOrder": "descending",
-    })
-    if response.status_code != 200:
-        raise ArxivError(response)
-    papers, total = parse_feed(response.content)
+    papers, total = await get_page(client, source, query, 0, max_results)
     await source.save(key, papers, total)
     return papers, total, False
+
+
+async def get_page(client: httpx.AsyncClient, source, query: str, start: int, size: int) -> tuple[list[Paper], int]:
+    """One page of results, newest first. The tool waits and retries itself on 429/503:
+    a model asked to "try again in a minute" retries at once."""
+    params = {"search_query": query, "start": start, "max_results": size,
+              "sortBy": "submittedDate", "sortOrder": "descending"}
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        response = await source.polite_get(client, params)
+        if response.status_code not in RETRY_STATUSES or attempt == MAX_ATTEMPTS:
+            break
+        await asyncio.sleep(retry_wait(response, attempt))
+    if response.status_code != 200:
+        raise ArxivError(response)
+    return parse_feed(response.content)
+
+
+async def collect_day(client: httpx.AsyncClient, source, store, category: str, day: date,
+                      page_size: int = 200) -> tuple[int, int, int]:
+    """Every paper of one category submitted on one UTC day, page by page (ADR-0007).
+    Returns (total arXiv says exist, collected, new). Coverage is recorded only if all were collected."""
+    query = f"cat:{category} AND submittedDate:[{day:%Y%m%d}0000 TO {day:%Y%m%d}2359]"
+    collected, new, total, start = 0, 0, 0, 0
+    while True:
+        papers, total = await get_page(client, source, query, start, page_size)
+        new += await store.save_papers(papers)
+        collected += len(papers)
+        start += page_size
+        if not papers or start >= total:
+            break
+    await store.record_coverage(category, day, total, collected)
+    return total, collected, new

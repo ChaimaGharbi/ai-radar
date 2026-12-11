@@ -1,4 +1,7 @@
 import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Annotated
 
 import httpx
@@ -7,27 +10,34 @@ from pydantic import BaseModel, Field
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from arxiv import CATEGORY_PATTERN, KEYWORDS_PATTERN, ArxivError, ArxivSource, recent_papers
+from arxiv import (CATEGORY_PATTERN, KEYWORDS_PATTERN, MAX_ATTEMPTS, ArxivError, ArxivSource, Paper,
+                   recent_papers, window)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common"))
+from items import PaperStore   # noqa: E402  the radar's store, shared with the collector
 
 mcp = MCPServer(
     "c-radar-arxiv",
-    version="0.1.0",
+    version="0.2.0",
     cache_hints={"tools/list": CacheHint(ttl_ms=60 * 60 * 1000, scope="public")},
 )
 
 http_transport = None   # tests swap this for a fake arXiv
-source = None           # tests swap this for a fake source (cache + wait)
+source = None           # tests swap these for fakes: arXiv's cache + shared wait,
+store = None            # and the radar's store of collected papers
+TIMEOUT_S = 60.0        # arXiv finishes slow searches anyway: giving up early wastes the request
 
 
-async def get_source():
-    global source
-    if source is None:
+async def get_source_and_store():
+    global source, store
+    if source is None or store is None:
         url = os.environ.get("DATABASE_URL")
         if not url:
             raise ToolError("DATABASE_URL is not set: run docker compose up -d")
-        source = ArxivSource(url)
+        source, store = ArxivSource(url), PaperStore(url)
         await source.setup()
-    return source
+        await store.setup()
+    return source, store
 
 
 class PaperOut(BaseModel):
@@ -43,7 +53,7 @@ class PaperOut(BaseModel):
 class Papers(BaseModel):
     query: str
     total_matching: int    # can be far more than returned
-    from_cache: bool
+    source: str            # "store": collected by the radar · "live": asked arXiv now · "live (cached)": asked arXiv in the last 6 hours
     papers: list[PaperOut]
 
 
@@ -63,26 +73,34 @@ async def search_recent_papers(
     days: Annotated[int, Field(ge=1, le=14, description="how many days back, 1 to 14")] = 3,
     max_results: Annotated[int, Field(ge=1, le=50, description="at most this many papers, 1 to 50")] = 10,
 ) -> Papers:
-    src = await get_source()
-    async with httpx.AsyncClient(headers={"User-Agent": "c-radar"}, timeout=20.0,
+    src, papers_store = await get_source_and_store()
+    first, last = window(days, datetime.now(timezone.utc))
+    query = f"{category}, last {days} day(s)" + (f", keywords '{keywords}'" if keywords else "")
+
+    if await papers_store.covers(category, first, last):
+        rows, total = await papers_store.search(category, first, last, keywords, max_results)
+        return Papers(query=query, total_matching=total, source="store",
+                      papers=[to_out(Paper(**row)) for row in rows])
+
+    async with httpx.AsyncClient(headers={"User-Agent": "c-radar"}, timeout=TIMEOUT_S,
                                  transport=http_transport) as client:
         try:
             papers, total, from_cache = await recent_papers(client, src, category, keywords, days, max_results)
         except ArxivError as err:
-            raise ToolError(f"{err}. arXiv may be busy: try again in a minute.")
+            raise ToolError(f"{err} after {MAX_ATTEMPTS} attempts, so papers are unavailable right now. "
+                            "Do not call this tool again in this conversation: tell the user arXiv is unavailable.")
         except httpx.TimeoutException:
-            raise ToolError("arXiv took more than 20 seconds to answer. Try again later.")
-    query = f"{category}, last {days} day(s)" + (f", keywords '{keywords}'" if keywords else "")
-    return Papers(
-        query=query,
-        total_matching=total,
-        from_cache=from_cache,
-        papers=[PaperOut(id=p.id, title=p.title, authors=shorten(p.authors),
-                         summary=p.summary[:600] + ("…" if len(p.summary) > 600 else ""),
-                         published=p.published, url=p.url, primary_category=p.primary_category)
-                for p in papers],
-    )
+            raise ToolError(f"arXiv did not answer within {TIMEOUT_S:.0f} seconds, so papers are unavailable right now. "
+                            "Do not call this tool again in this conversation: tell the user arXiv is unavailable.")
+    await papers_store.save_papers(papers)   # the store grows with the questions actually asked
+    return Papers(query=query, total_matching=total, source="live (cached)" if from_cache else "live",
+                  papers=[to_out(p) for p in papers])
 
+
+def to_out(p: Paper) -> PaperOut:
+    return PaperOut(id=p.id, title=p.title, authors=shorten(p.authors),
+                    summary=p.summary[:600] + ("…" if len(p.summary) > 600 else ""),
+                    published=p.published, url=p.url, primary_category=p.primary_category)
 
 if __name__ == "__main__":
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
