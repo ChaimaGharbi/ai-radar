@@ -24,15 +24,16 @@ from psycopg.types.json import Jsonb
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "servers/github_releases"), str(ROOT / "servers/arxiv_papers"), str(ROOT / "common")]
 
-from arxiv import ArxivError, ArxivSource, collect_day, window   # noqa: E402
-from conditional import GithubError, fetch_with_etag       # noqa: E402
-from items import PaperStore, save_item                     # noqa: E402
-from store import Store, identity_of                        # noqa: E402
+from arxiv import ArxivError, ArxivSource, collect_day, window  
+from conditional import GithubError, fetch_with_etag
+from items import PaperStore, save_item
+from store import Store, identity_of
 
 github_transport = None   # tests swap these for fakes
 arxiv_transport = None
 
 ARXIV_CATEGORIES = ["cs.AI", "cs.CL", "cs.LG", "cs.CV", "cs.SE"]
+VERBOSE = False   # --verbose prints every number of the run as JSON
 ARXIV_DAYS = 3   # today and the 3 days before: late papers for earlier days get picked up
 
 SCHEMA = """
@@ -52,7 +53,7 @@ class Stats:
     github_failed: list[str] = field(default_factory=list)
     github_bytes_downloaded: int = 0
     github_bytes_not_downloaded: int = 0   # size of the stored body a 304 let us reuse
-    arxiv_days: int = 0              # category x day pairs collected
+    arxiv_days: int = 0  # category x day pairs collected
     arxiv_days_complete: int = 0     # ... of which every paper was saved
     arxiv_papers: int = 0
     arxiv_failed: list[str] = field(default_factory=list)
@@ -78,13 +79,16 @@ async def collect_github(conn, store: Store, stats: Stats) -> None:
     async with github_client() as client:
         for repo in read_repos():
             stats.github_repos += 1
+            print(f"  GitHub {repo}", end="", flush=True)
             path = f"/repos/{repo}/releases/latest"
             row = await store.get(identity, path)
             try:
                 result = await fetch_with_etag(client, path, row.etag if row else None)
             except GithubError as err:
+                print(f": failed ({err.status})", flush=True)
                 stats.github_failed.append(f"{repo}: {err.status}")
                 continue
+            print(": changed (200)" if result.changed else ": unchanged (304)", flush=True)
             if result.changed:
                 stats.github_200 += 1
                 stats.github_bytes_downloaded += len(json.dumps(result.body))
@@ -115,6 +119,7 @@ async def collect_arxiv(papers: PaperStore, source: ArxivSource, stats: Stats, d
                 except (ArxivError, httpx.TimeoutException) as err:
                     stats.arxiv_failed.append(f"{category} {day}: {err or type(err).__name__}")
                     continue
+                print(f"  arXiv {category} {day}: {collected}/{total} papers, {new} new", flush=True)
                 stats.arxiv_days_complete += collected >= total
                 stats.arxiv_papers += collected
                 stats.items_seen += collected
@@ -136,7 +141,8 @@ async def main(days_back: int | None = None) -> Stats:
         await collect_arxiv(papers, source, stats, days_back or ARXIV_DAYS)
         seconds = time.monotonic() - started
         await conn.execute("INSERT INTO collector_runs VALUES (now(), %s, %s)", (seconds, Jsonb(asdict(stats))))
-    print(json.dumps(asdict(stats), indent=2))
+    if VERBOSE:
+        print(json.dumps(asdict(stats), indent=2))
     print(f"{seconds:.1f} s · GitHub: {stats.github_304}/{stats.github_repos} unchanged (304), "
           f"{stats.github_bytes_not_downloaded:,} bytes not downloaded · arXiv: "
           f"{stats.arxiv_days_complete}/{stats.arxiv_days} category-days complete, {stats.arxiv_papers} papers · "
@@ -149,4 +155,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Collect every source once.")
     parser.add_argument("--days", type=int, default=ARXIV_DAYS,
                         help=f"arXiv: today and this many days before (default {ARXIV_DAYS}, the tool asks up to 14)")
-    asyncio.run(main(parser.parse_args().days))
+    parser.add_argument("--verbose", action="store_true", help="also print every number of the run as JSON")
+    args = parser.parse_args()
+    VERBOSE = args.verbose
+    asyncio.run(main(args.days))
