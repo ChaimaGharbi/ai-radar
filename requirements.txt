@@ -1,7 +1,8 @@
+-r requirements-base.txt
+# servers
 mcp==2.3.0
-httpx==0.29.0
-pytest==9.2.0
-psycopg[binary]==3.3.10
-defusedxml==0.7.1
+# agent
 openai==3.66.0
 langfuse==5.3.0
+# tests
+pytest==9.2.0

@@ -1,19 +1,21 @@
-# Local Postgres for development only.
+# Postgres for the radar: on the laptop for development, on the VM for the real store (ADR-0008).
+# Start: docker compose up -d     Stop: docker compose stop     (data survives in the volume)
 services:
   postgres:
     image: postgres:18.7
     environment:
       POSTGRES_USER: radar
-      POSTGRES_PASSWORD: radar          
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radar}   # from .env; the default is for a laptop only
       POSTGRES_DB: radar
     ports:
-      - "127.0.0.1:5432:5432"          
+      - "127.0.0.1:5432:5432"           # never 0.0.0.0: reachable from this machine, or through an SSH tunnel
     volumes:
-      - pgdata:/var/lib/postgresql
+      - pgdata:/var/lib/postgresql      # Postgres 18 images keep data under this folder
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U radar -d radar"]
       interval: 2s
       retries: 15
+    restart: unless-stopped             # the store comes back after a VM reboot
 
 volumes:
   pgdata:

@@ -1,0 +1,4 @@
+# what the collector needs: no MCP, no model, no tracing (the VM runs only the store and the collector)
+httpx==0.29.0
+psycopg[binary]==3.3.10
+defusedxml==0.7.1
