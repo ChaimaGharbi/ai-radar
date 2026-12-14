@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One collector run, for cron. Runs from anywhere, loads .env itself, never overlaps itself.
-#   crontab:  05 3 * * *  /home/ubuntu/ai-radar/scripts/collect_nightly.sh
+#   crontab:  30 3 * * *  /home/ubuntu/ai-radar/scripts/collect_nightly.sh
 #   by hand:  scripts/collect_nightly.sh --days 14
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,5 +16,6 @@ LOG="logs/collect-$(date -u +%Y-%m).log"   # one file per month, so it never gro
 {
   echo "=== $(date -u +%FT%TZ) start ${*:-}"
   .venv/bin/python collector/collect.py "$@"
+  .venv/bin/python linker/build_edges.py      # link what was just collected
   echo "=== $(date -u +%FT%TZ) done"
 } >> "$LOG" 2>&1

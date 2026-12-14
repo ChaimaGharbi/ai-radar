@@ -206,7 +206,7 @@ async def test_tool_returns_papers(fresh_source):
     assert out["papers"][0]["title"] == "Agents That Remember"
     assert out["papers"][1]["authors"] == ["A", "B", "C", "D", "E", "and 2 more"]
     params = seen[0].url.params
-    assert params["sortBy"] == "submittedDate" and params["max_results"] == "10"
+    assert params["sortBy"] == "submittedDate" and params["max_results"] == "5"
     assert params["search_query"].startswith("cat:cs.CL AND submittedDate:[")
 
 

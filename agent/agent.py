@@ -4,6 +4,7 @@ import os
 from langfuse.openai import AsyncOpenAI
 from mcp.client import Client
 from langfuse import get_client, observe
+from openai import APIStatusError, BadRequestError
 
 tool_to_client = {}
 
@@ -48,15 +49,25 @@ async def main():
         messages = [
                 {"role": "system", "content": """You answer questions about recent AI releases and papers. Use the tools. 
                 Only state what the tool results say, and give the link for every release or paper you mention"""},
-                {"role": "user",   "content": """What's the latest release of the MCP Python SDK, 
-                and are there new papers about agents in cs.CL in the last 3 days?"""},
+                {"role": "user",   "content": """which papers from the last 7 days come with code, and which repos do they point at?"""},
             ]
         for step in range(5):
             last = step == 4
             tools = {} if last else {"tools": model_tools}
             if last:
                 messages.append({"role": "user", "content": """Anwser now with what you have. No more tools"""})
-            response = await model.chat.completions.create(model=os.environ.get("GROQ_MODEL"), messages=messages, **tools)
+            try:
+                response = await model.chat.completions.create(model=os.environ.get("GROQ_MODEL"), messages=messages, **tools)
+            except BadRequestError as err:
+                messages.append({"role": "user", "content":
+                                 f"Your last tool call was rejected: {str(err)[:300]}. "
+                                 "Fix the arguments and call it again, or answer without that tool."})
+                continue
+            except APIStatusError as err:
+                messages.append({"role": "user", "content":
+                                 f"Your last request failed: {str(err)[:300]}. "
+                                 "Ask for fewer results or answer with what you already have."})
+                continue
             message  = response.choices[0].message
             if not message.tool_calls:                        
                 print(message.content); return
@@ -64,7 +75,7 @@ async def main():
             for call in message.tool_calls:
                 args   = json.loads(call.function.arguments)  
                 result = await tool_call(call.function.name, args)
-                text   = "\n".join(content.text for content in result.content)
+                text   = "\n".join(content.text for content in result.content)[:2000]
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
         print("Stopped: used all 5 model calls without a final answer.")
 

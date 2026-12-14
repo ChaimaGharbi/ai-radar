@@ -71,8 +71,7 @@ async def search_recent_papers(
     category: Annotated[str, Field(pattern=CATEGORY_PATTERN, description="arXiv category, e.g. 'cs.CL'")],
     keywords: Annotated[str | None, Field(pattern=KEYWORDS_PATTERN, description="words that must all appear, e.g. 'agent memory'")] = None,
     days: Annotated[int, Field(ge=1, le=14, description="how many days back, 1 to 14")] = 3,
-    max_results: Annotated[int, Field(ge=1, le=50, description="at most this many papers, 1 to 50")] = 10,
-) -> Papers:
+    max_results: Annotated[int, Field(ge=1, le=50, description="at most this many papers, 1 to 50")] = 5,) -> Papers:
     src, papers_store = await get_source_and_store()
     first, last = window(days, datetime.now(timezone.utc))
     query = f"{category}, last {days} day(s)" + (f", keywords '{keywords}'" if keywords else "")
@@ -99,7 +98,7 @@ async def search_recent_papers(
 
 def to_out(p: Paper) -> PaperOut:
     return PaperOut(id=p.id, title=p.title, authors=shorten(p.authors),
-                    summary=p.summary[:600] + ("…" if len(p.summary) > 600 else ""),
+                    summary=p.summary[:300] + ("…" if len(p.summary) > 300 else ""),
                     published=p.published, url=p.url, primary_category=p.primary_category)
 
 if __name__ == "__main__":
