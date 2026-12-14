@@ -31,6 +31,7 @@ FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
     <author><name>Alan Turing</name></author>
     <link href="http://arxiv.org/abs/2612.01234v2" rel="alternate" type="text/html"/>
     <link title="pdf" href="http://arxiv.org/pdf/2612.01234v2" rel="related" type="application/pdf"/>
+    <arxiv:comment>17 pages, 7 figures. Code: https://github.com/ymeng3/assay</arxiv:comment>
     <arxiv:primary_category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
     <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
     <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
@@ -177,6 +178,8 @@ def test_parse_reads_every_field():
     assert p.pdf_url == "http://arxiv.org/pdf/2612.01234v2"
     assert p.primary_category == "cs.CL"
     assert p.categories == ["cs.CL", "cs.AI"]
+    assert p.comment == "17 pages, 7 figures. Code: https://github.com/ymeng3/assay"
+    assert papers[1].comment is None            # most papers have none
 
 
 def test_parse_skips_arxivs_error_entry():

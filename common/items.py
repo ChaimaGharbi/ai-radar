@@ -28,6 +28,21 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS search tsvector GENERATED ALWAYS AS (
 CREATE INDEX IF NOT EXISTS items_search ON items USING gin (search);
 CREATE INDEX IF NOT EXISTS items_published ON items (source, published_at);
 
+-- a link between two things the radar knows about. The target does not have to be collected:
+-- "which repos do papers link to" is how the watch list grows (C-05 decision, 2026-12-14)
+CREATE TABLE IF NOT EXISTS edges (
+    from_source   text        NOT NULL,   -- 'arxiv_paper'
+    from_id       text        NOT NULL,   -- '2612.17171'
+    to_source     text        NOT NULL,   -- 'github_repo'
+    to_id         text        NOT NULL,   -- 'ymeng3/assay', lowercase
+    kind          text        NOT NULL,   -- 'mentions_code'
+    found_by      text        NOT NULL,   -- 'arxiv_comment': how it was found, so a wrong rule can be undone
+    evidence      text,                   -- the text it came from, to check by eye
+    first_seen_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (from_source, from_id, to_source, to_id, kind)
+);
+CREATE INDEX IF NOT EXISTS edges_to ON edges (to_source, to_id);
+
 CREATE TABLE IF NOT EXISTS arxiv_coverage (
     category     text        NOT NULL,
     day          date        NOT NULL,   -- papers submitted on this UTC day
@@ -51,12 +66,23 @@ async def save_item(conn, source, external_id, title, url, published_at, raw) ->
     cur = await conn.execute(
         """INSERT INTO items (source, external_id, title, url, published_at, raw)
            VALUES (%s, %s, %s, %s, %s, %s)
-           ON CONFLICT (source, external_id) DO UPDATE SET last_seen_at = now()
+           ON CONFLICT (source, external_id) DO UPDATE SET last_seen_at = now(), raw = EXCLUDED.raw
            RETURNING (xmax = 0)""",   # xmax = 0 only for a row this statement inserted
         (source, external_id, title, url, published_at, Jsonb(raw)),
     )
     (inserted,) = await cur.fetchone()
     return inserted
+
+
+async def save_edge(conn, from_source, from_id, to_source, to_id, kind, found_by, evidence) -> bool:
+    """Insert a link, or do nothing if it is already there. Returns True if it was new."""
+    cur = await conn.execute(
+        """INSERT INTO edges (from_source, from_id, to_source, to_id, kind, found_by, evidence)
+           VALUES (%s, %s, %s, %s, %s, %s, %s)
+           ON CONFLICT DO NOTHING RETURNING true""",
+        (from_source, from_id, to_source, to_id, kind, found_by, evidence),
+    )
+    return await cur.fetchone() is not None
 
 
 def day_bounds(first: date, last: date) -> tuple[datetime, datetime]:

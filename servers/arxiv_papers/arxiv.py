@@ -58,6 +58,7 @@ class Paper:
     pdf_url: str | None
     primary_category: str
     categories: list[str]
+    comment: str | None = None   # the authors' own note: often "Code: https://github.com/..."
 
 
 class ArxivError(Exception):
@@ -113,6 +114,7 @@ def parse_feed(xml: bytes) -> tuple[list[Paper], int]:
             pdf_url=pdf.get("href") if pdf is not None else None,
             primary_category=primary.get("term") if primary is not None else "",
             categories=[c.get("term") for c in entry.findall("atom:category", NS)],
+            comment=_text(entry, "arxiv:comment") or None,
         ))
     return papers, total
 
