@@ -1,6 +1,6 @@
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -52,8 +52,8 @@ class PaperOut(BaseModel):
 
 class Papers(BaseModel):
     query: str
-    total_matching: int    # can be far more than returned
-    source: str            # "store": collected by the radar · "live": asked arXiv now · "live (cached)": asked arXiv in the last 6 hours
+    total_matching: int    # how many match in all, which can be far more than returned
+    source: str            # where the answer came from: the radar's store, arXiv live, or both
     papers: list[PaperOut]
 
 
@@ -71,34 +71,75 @@ async def search_recent_papers(
     category: Annotated[str, Field(pattern=CATEGORY_PATTERN, description="arXiv category, e.g. 'cs.CL'")],
     keywords: Annotated[str | None, Field(pattern=KEYWORDS_PATTERN, description="words that must all appear, e.g. 'agent memory'")] = None,
     days: Annotated[int, Field(ge=1, le=14, description="how many days back, 1 to 14")] = 3,
-    max_results: Annotated[int, Field(ge=1, le=50, description="at most this many papers, 1 to 50")] = 5,) -> Papers:
+    max_results: Annotated[int, Field(ge=1, le=50, description="at most this many papers, 1 to 50")] = 10,
+) -> Papers:
     src, papers_store = await get_source_and_store()
-    first, last = window(days, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
     query = f"{category}, last {days} day(s)" + (f", keywords '{keywords}'" if keywords else "")
-
-    if await papers_store.covers(category, first, last):
-        rows, total = await papers_store.search(category, first, last, keywords, max_results)
-        return Papers(query=query, total_matching=total, source="store",
-                      papers=[to_out(Paper(**row)) for row in rows])
-
     async with httpx.AsyncClient(headers={"User-Agent": "c-radar"}, timeout=TIMEOUT_S,
                                  transport=http_transport) as client:
-        try:
-            papers, total, from_cache = await recent_papers(client, src, category, keywords, days, max_results)
-        except ArxivError as err:
-            raise ToolError(f"{err} after {MAX_ATTEMPTS} attempts, so papers are unavailable right now. "
-                            "Do not call this tool again in this conversation: tell the user arXiv is unavailable.")
-        except httpx.TimeoutException:
-            raise ToolError(f"arXiv did not answer within {TIMEOUT_S:.0f} seconds, so papers are unavailable right now. "
-                            "Do not call this tool again in this conversation: tell the user arXiv is unavailable.")
-    await papers_store.save_papers(papers)   # the store grows with the questions actually asked
-    return Papers(query=query, total_matching=total, source="live (cached)" if from_cache else "live",
+        papers, total, source = await gather(client, src, papers_store, category, keywords,
+                                             days, max_results, now)
+    return Papers(query=query, total_matching=total, source=source,
                   papers=[to_out(p) for p in papers])
+
+
+async def gather(client, src, store, category: str, keywords: str | None, days: int,
+                 max_results: int, now: datetime) -> tuple[list[Paper], int, str]:
+    """
+    Days that have ended come from the radar's store; today is always asked live, because
+    papers keep arriving all day and the nightly run saw only the first three minutes of it
+    (ADR-0007, amended 2026-12-16).
+    """
+    first, last = window(days, now)
+    today = now.date()
+    ended_last = min(last, today - timedelta(days=1))
+    parts: list[tuple[list[Paper], int]] = []
+    sources: list[str] = []
+
+    covered = first <= ended_last and await store.covers(category, first, ended_last)
+    if covered:
+        rows, total = await store.search(category, first, ended_last, keywords, max_results)
+        parts.append(([Paper(**row) for row in rows], total))
+        sources.append("store")
+
+    # live: today alone when the store covered the rest, otherwise the whole window
+    if not covered or last >= today:
+        live_days = 0 if covered else days          # 0 days back = today only
+        try:
+            papers, total, from_cache = await live_papers(client, src, category, keywords,
+                                                          live_days, max_results, now)
+        except ToolError:
+            if not parts:
+                raise                               # nothing in the store either: the caller must know
+            sources.append("arXiv unavailable for today")   # answer with the days we do have
+        else:
+            await store.save_papers(papers)         # the store grows with the questions asked
+            parts.append((papers, total))
+            sources.append("live (today)" if covered else ("live (cached)" if from_cache else "live"))
+
+    seen: dict[str, Paper] = {}
+    for papers, _ in parts:
+        for paper in papers:
+            seen.setdefault(paper.id, paper)        # a paper in both halves is kept once
+    merged = sorted(seen.values(), key=lambda p: p.published, reverse=True)[:max_results]
+    return merged, sum(total for _, total in parts), " + ".join(sources)
+
+
+async def live_papers(client, src, category, keywords, days, max_results, now):
+    try:
+        return await recent_papers(client, src, category, keywords, days, max_results, now)
+    except ArxivError as err:
+        raise ToolError(f"{err} after {MAX_ATTEMPTS} attempts, so papers are unavailable right now. "
+                        "Do not call this tool again in this conversation: tell the user arXiv is unavailable.")
+    except httpx.TimeoutException:
+        raise ToolError(f"arXiv did not answer within {TIMEOUT_S:.0f} seconds, so papers are unavailable right now. "
+                        "Do not call this tool again in this conversation: tell the user arXiv is unavailable.")
 
 
 def to_out(p: Paper) -> PaperOut:
     return PaperOut(id=p.id, title=p.title, authors=shorten(p.authors),
-                    summary=p.summary[:300] + ("…" if len(p.summary) > 300 else ""),
+                    summary=p.summary[:600] + ("…" if len(p.summary) > 600 else ""),
                     published=p.published, url=p.url, primary_category=p.primary_category)
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ The two tests at the end need Postgres and skip themselves without DATABASE_URL.
 import asyncio
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -90,6 +90,8 @@ class MemoryPaperStore:
     def __init__(self, covered=False, rows=None):
         self.covered = covered
         self.rows = rows or []
+        self.searched = None
+        self.asked_to_cover = None
         self.saved = []
         self.coverage = []
 
@@ -97,9 +99,11 @@ class MemoryPaperStore:
         pass
 
     async def covers(self, category, first, last):
+        self.asked_to_cover = (first, last)
         return self.covered
 
     async def search(self, category, first, last, keywords, limit):
+        self.searched = (first, last)
         return self.rows[:limit], len(self.rows)
 
     async def save_papers(self, papers):
@@ -206,7 +210,7 @@ async def test_tool_returns_papers(fresh_source):
     assert out["papers"][0]["title"] == "Agents That Remember"
     assert out["papers"][1]["authors"] == ["A", "B", "C", "D", "E", "and 2 more"]
     params = seen[0].url.params
-    assert params["sortBy"] == "submittedDate" and params["max_results"] == "5"
+    assert params["sortBy"] == "submittedDate" and params["max_results"] == "10"
     assert params["search_query"].startswith("cat:cs.CL AND submittedDate:[")
 
 
@@ -287,15 +291,48 @@ async def test_long_summary_is_cut(fresh_source):
 # --- answering from the radar's store (ADR-0007) ---
 
 @pytest.mark.anyio
-async def test_covered_question_is_answered_from_the_store_without_arxiv(fresh_source):
+async def test_ended_days_come_from_the_store_and_today_is_asked_live(fresh_source):
     stored = arxiv.parse_feed(FEED)[0]
     server.store = MemoryPaperStore(covered=True, rows=[arxiv.asdict(p) for p in stored])
-    result = await call({"category": "cs.CL"}, fake_arxiv(status=429))     # arXiv refusing: doesn't matter
+    seen = []
+    result = await call({"category": "cs.CL", "days": 3}, fake_arxiv(seen=seen))
     assert not result.is_error
     out = result.structured_content
-    assert out["source"] == "store"
+    assert out["source"] == "store + live (today)"
     assert out["papers"][0]["title"] == "Agents That Remember"
-    assert fresh_source.requests == 0
+    assert fresh_source.requests == 1                       # one call, and only for today
+    asked = seen[0].url.params["search_query"]
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    assert asked.endswith(f"submittedDate:[{today}0000 TO {today}2359]")
+
+
+@pytest.mark.anyio
+async def test_the_store_is_only_trusted_for_days_that_have_ended(fresh_source):
+    store = MemoryPaperStore(covered=True)
+    server.store = store
+    await call({"category": "cs.CL", "days": 3}, fake_arxiv())
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    assert store.asked_to_cover[1] == yesterday      # today is never asked of the store
+    assert store.searched[1] == yesterday
+
+
+@pytest.mark.anyio
+async def test_a_paper_in_both_halves_is_returned_once(fresh_source):
+    stored = arxiv.parse_feed(FEED)[0]                      # the same two papers in the store...
+    server.store = MemoryPaperStore(covered=True, rows=[arxiv.asdict(p) for p in stored])
+    result = await call({"category": "cs.CL"}, fake_arxiv())  # ...and from arXiv for today
+    ids = [p["id"] for p in result.structured_content["papers"]]
+    assert ids == sorted(set(ids), reverse=True) and len(ids) == 2
+
+
+@pytest.mark.anyio
+async def test_store_still_answers_when_arxiv_is_down_for_today(fresh_source, no_sleep):
+    stored = arxiv.parse_feed(FEED)[0]
+    server.store = MemoryPaperStore(covered=True, rows=[arxiv.asdict(p) for p in stored])
+    result = await call({"category": "cs.CL"}, fake_arxiv(status=429))
+    assert not result.is_error                              # the days we have are still worth answering with
+    assert result.structured_content["source"] == "store + arXiv unavailable for today"
+    assert len(result.structured_content["papers"]) == 2
 
 
 @pytest.mark.anyio
