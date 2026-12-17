@@ -44,3 +44,6 @@ huggingface/diffusers
 # ops around models
 mlflow/mlflow
 ray-project/ray
+
+# other radars, found through the MCP registry
+lg330/technihub-agent-observatory
