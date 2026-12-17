@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 
 from arxiv import (CATEGORY_PATTERN, KEYWORDS_PATTERN, MAX_ATTEMPTS, ArxivError, ArxivSource, Paper,
                    recent_papers, window)
@@ -65,7 +66,9 @@ def shorten(authors: list[str]) -> list[str]:
     description="List recent papers submitted to arXiv in one category, newest first, with title, "
     "authors, abstract and link. Optionally narrow them down with keywords. "
     "Common categories: cs.AI (artificial intelligence), cs.CL (language), cs.LG (machine learning), "
-    "cs.CV (vision), cs.SE (software engineering), stat.ML."
+    "cs.CV (vision), cs.SE (software engineering), stat.ML.",
+    annotations=ToolAnnotations(title="Recent arXiv papers", read_only_hint=True, destructive_hint=False,
+                                idempotent_hint=True, open_world_hint=True),
 )
 async def search_recent_papers(
     category: Annotated[str, Field(pattern=CATEGORY_PATTERN, description="arXiv category, e.g. 'cs.CL'")],
@@ -155,7 +158,9 @@ class PapersWithCode(BaseModel):
     description="List recent arXiv papers whose authors named the code that goes with them, with the "
     "GitHub repositories they point at. Use this when asked which papers come with code, or which "
     "repositories recent research uses. Only papers the radar has collected can be found, and links are "
-    "built once a night, so papers from today may not have their links yet."
+    "built once a night, so papers from today may not have their links yet.",
+    annotations=ToolAnnotations(title="Papers that come with code", read_only_hint=True, destructive_hint=False,
+                                idempotent_hint=True, open_world_hint=False),
 )
 async def papers_with_code(
     days: Annotated[int, Field(ge=1, le=365, description="how many days back, 1 to 365")] = 7,

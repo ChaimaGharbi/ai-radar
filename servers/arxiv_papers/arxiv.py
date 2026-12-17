@@ -213,9 +213,11 @@ async def get_page(client: httpx.AsyncClient, source, query: str, start: int, si
 
 
 async def collect_day(client: httpx.AsyncClient, source, store, category: str, day: date,
-                      page_size: int = 200) -> tuple[int, int, int]:
+                      page_size: int = 200, skip_if_covered: bool = False) -> tuple[int, int, int]:
     """Every paper of one category submitted on one UTC day, page by page (ADR-0007).
     Returns (total arXiv says exist, collected, new). Coverage is recorded only if all were collected."""
+    if skip_if_covered and await store.covers(category, day, day):
+        return 0, 0, 0
     query = f"cat:{category} AND submittedDate:[{day:%Y%m%d}0000 TO {day:%Y%m%d}2359]"
     collected, new, total, start = 0, 0, 0, 0
     while True:

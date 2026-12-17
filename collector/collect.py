@@ -24,16 +24,19 @@ from psycopg.types.json import Jsonb
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "servers/github_releases"), str(ROOT / "servers/arxiv_papers"), str(ROOT / "common")]
 
-from arxiv import ArxivError, ArxivSource, collect_day, window  
-from conditional import GithubError, fetch_with_etag
-from items import PaperStore, save_item
-from store import Store, identity_of
+from arxiv import ArxivError, ArxivSource, collect_day, window   # noqa: E402
+from conditional import GithubError, fetch_with_etag       # noqa: E402
+from items import PaperStore, save_item                     # noqa: E402
+from store import Store, identity_of                        # noqa: E402
 
 github_transport = None   # tests swap these for fakes
 arxiv_transport = None
 
 ARXIV_CATEGORIES = ["cs.AI", "cs.CL", "cs.LG", "cs.CV", "cs.SE"]
 VERBOSE = False   # --verbose prints every number of the run as JSON
+DB_ATTEMPTS = 3
+DB_WAIT_S = 5.0
+RESUME = False
 ARXIV_DAYS = 3   # today and the 3 days before: late papers for earlier days get picked up
 
 SCHEMA = """
@@ -53,7 +56,8 @@ class Stats:
     github_failed: list[str] = field(default_factory=list)
     github_bytes_downloaded: int = 0
     github_bytes_not_downloaded: int = 0   # size of the stored body a 304 let us reuse
-    arxiv_days: int = 0  # category x day pairs collected
+    arxiv_days: int = 0              # category x day pairs collected
+    arxiv_days_skipped: int = 0      # already complete, left alone (--resume)
     arxiv_days_complete: int = 0     # ... of which every paper was saved
     arxiv_papers: int = 0
     arxiv_failed: list[str] = field(default_factory=list)
@@ -67,6 +71,19 @@ def github_client() -> httpx.AsyncClient:
         headers["Authorization"] = f"Bearer {os.environ['RADAR_GITHUB_TOKEN']}"
     return httpx.AsyncClient(base_url="https://api.github.com", headers=headers,
                              timeout=10.0, follow_redirects=True, transport=github_transport)
+
+
+async def with_db_retry(make_coro, what: str):
+    """The database can go away under a long run (a restart, a dropped connection). Wait and try again."""
+    for attempt in range(1, DB_ATTEMPTS + 1):
+        try:
+            return await make_coro()
+        except psycopg.OperationalError as err:
+            if attempt == DB_ATTEMPTS:
+                raise
+            print(f"  {what}: database connection lost, retrying in {DB_WAIT_S:.0f}s ({err.__class__.__name__})",
+                  flush=True)
+            await asyncio.sleep(DB_WAIT_S)
 
 
 def read_repos() -> list[str]:
@@ -115,9 +132,15 @@ async def collect_arxiv(papers: PaperStore, source: ArxivSource, stats: Stats, d
             for day in days:
                 stats.arxiv_days += 1
                 try:
-                    total, collected, new = await collect_day(client, source, papers, category, day)
+                    total, collected, new = await with_db_retry(
+                        lambda: collect_day(client, source, papers, category, day, skip_if_covered=RESUME),
+                        f"arXiv {category} {day}")
                 except (ArxivError, httpx.TimeoutException) as err:
                     stats.arxiv_failed.append(f"{category} {day}: {err or type(err).__name__}")
+                    continue
+                if (total, collected, new) == (0, 0, 0) and RESUME:
+                    stats.arxiv_days_skipped += 1
+                    stats.arxiv_days_complete += 1
                     continue
                 print(f"  arXiv {category} {day}: {collected}/{total} papers, {new} new", flush=True)
                 stats.arxiv_days_complete += collected >= total
@@ -145,7 +168,9 @@ async def main(days_back: int | None = None) -> Stats:
         print(json.dumps(asdict(stats), indent=2))
     print(f"{seconds:.1f} s · GitHub: {stats.github_304}/{stats.github_repos} unchanged (304), "
           f"{stats.github_bytes_not_downloaded:,} bytes not downloaded · arXiv: "
-          f"{stats.arxiv_days_complete}/{stats.arxiv_days} category-days complete, {stats.arxiv_papers} papers · "
+          f"{stats.arxiv_days_complete}/{stats.arxiv_days} category-days complete"
+          f"{f' ({stats.arxiv_days_skipped} already had)' if stats.arxiv_days_skipped else ''}, "
+          f"{stats.arxiv_papers} papers · "
           f"items: {stats.items_new} new of {stats.items_seen}")
     return stats
 
@@ -154,8 +179,11 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Collect every source once.")
     parser.add_argument("--days", type=int, default=ARXIV_DAYS,
-                        help=f"arXiv: today and this many days before (default {ARXIV_DAYS}, the tool asks up to 14)")
+                        help=f"arXiv: today and this many days before (default {ARXIV_DAYS})")
     parser.add_argument("--verbose", action="store_true", help="also print every number of the run as JSON")
+    parser.add_argument("--resume", action="store_true",
+                        help="skip days already collected completely: for re-running a long backfill")
     args = parser.parse_args()
     VERBOSE = args.verbose
+    RESUME = args.resume
     asyncio.run(main(args.days))

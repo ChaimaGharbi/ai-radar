@@ -94,3 +94,49 @@ async def test_first_seen_never_moves(clean_db):
 async def test_days_back_widens_the_arxiv_window(clean_db):
     stats = await collect.main(days_back=4)
     assert stats.arxiv_days == 5          # today and the 4 days before, one category
+
+
+@pytest.mark.anyio
+async def test_resume_skips_days_already_collected(clean_db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(collect, "arxiv_transport", httpx.MockTransport(
+        lambda r: (calls.append(r), httpx.Response(200, content=feed_page(["2612.1", "2612.2"], 2)))[1]))
+    await collect.main(days_back=1)
+    asked_first_time = len(calls)
+    assert asked_first_time > 0
+
+    monkeypatch.setattr(collect, "RESUME", True)
+    stats = await collect.main(days_back=1)
+    assert stats.arxiv_days_skipped == 2
+    assert stats.arxiv_days_complete == 2
+    assert len(calls) == asked_first_time
+
+
+@pytest.mark.anyio
+async def test_a_dropped_database_connection_is_retried(clean_db, monkeypatch):
+    monkeypatch.setattr(collect, "DB_WAIT_S", 0)
+    real = collect.collect_day
+    failures = {"left": 1}
+
+    async def flaky(*args, **kwargs):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(collect, "collect_day", flaky)
+    stats = await collect.main(days_back=1)
+    assert failures["left"] == 0
+    assert stats.arxiv_days_complete == 2
+
+
+@pytest.mark.anyio
+async def test_the_run_gives_up_after_three_database_failures(clean_db, monkeypatch):
+    monkeypatch.setattr(collect, "DB_WAIT_S", 0)
+
+    async def always_fails(*args, **kwargs):
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(collect, "collect_day", always_fails)
+    with pytest.raises(psycopg.OperationalError):
+        await collect.main(days_back=1)

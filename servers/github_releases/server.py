@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 
 from conditional import GithubError, fetch_with_etag
 from store import Store, identity_of
@@ -60,7 +61,7 @@ def normalize_repo(repo: str) -> str:
 def make_client() -> httpx.AsyncClient:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "c-radar"}
     # optional for now: without a token github allows 60 requests an hour
-    token = os.environ.get("RADAR_GITHUB_TOKEN")
+    token = os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
     # follow_redirects because github answers a renamed repo with a 301
@@ -73,7 +74,7 @@ def explain_failure(response: httpx.Response, canonical: str) -> str:
     if status in (403, 429):
         # 403 is also used for "you're not allowed", the header tells them apart
         if status == 429 or response.headers.get("x-ratelimit-remaining") == "0":
-            return f"GitHub rate limit reached while reading {canonical}. Try later or set RADAR_GITHUB_TOKEN."
+            return f"GitHub rate limit reached while reading {canonical}. Try later or set GITHUB_TOKEN."
         return f"GitHub refused access to {canonical} (403)."
     if status == 451:
         return f"{canonical} is blocked by GitHub for legal reasons (451)."
@@ -117,7 +118,7 @@ def to_release(data: dict, fallback: str) -> Release:
 
 async def fetch_cached(client: httpx.AsyncClient, path: str, canonical: str, include_prereleases: bool) -> dict | list:
     """Ask GitHub "changed since my copy?" and answer from the shared store when it says no (ADR-0003)."""
-    identity = identity_of(os.environ.get("RADAR_GITHUB_TOKEN"))
+    identity = identity_of(os.environ.get("GITHUB_TOKEN"))
     cache = await get_store()
     row = await cache.get(identity, path)
     try:
@@ -137,7 +138,9 @@ async def fetch_cached(client: httpx.AsyncClient, path: str, canonical: str, inc
 # a docstring keeps its indentation, and the model would read those spaces too
 @mcp.tool(
     description="Get the most recent release of a GitHub repository: tag, date and link. "
-    "By default only stable releases count. Set include_prereleases to also see betas and release candidates."
+    "By default only stable releases count. Set include_prereleases to also see betas and release candidates.",
+    annotations=ToolAnnotations(title="Latest GitHub release", read_only_hint=True, destructive_hint=False,
+                                idempotent_hint=True, open_world_hint=True),
 )
 async def get_latest_release(
     repo: Annotated[str, Field(pattern=REPO_PATTERN, description="'owner/name' or a github.com link, e.g. 'modelcontextprotocol/python-sdk'")],

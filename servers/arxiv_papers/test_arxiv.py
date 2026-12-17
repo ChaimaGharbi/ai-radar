@@ -534,3 +534,19 @@ async def test_papers_with_code_against_postgres(real_store):
     assert [r["id"] for r in only_lg] == ["2612.1"]               # cross-listed paper found by either category
 
     assert await real_store.top_repos(*week, 10) == [("a/one", 2), ("b/two", 1)]   # not the 60-day-old repo
+
+
+@pytest.mark.anyio
+async def test_every_tool_declares_its_four_hints(fresh_source):
+    async with Client(server.mcp) as client:
+        tools = (await client.list_tools()).tools
+    assert {t.name for t in tools} == {"search_recent_papers", "papers_with_code"}
+    for tool in tools:
+        hints = tool.annotations
+        assert hints.read_only_hint is True
+        assert hints.destructive_hint is False
+        assert hints.idempotent_hint is True
+        assert hints.open_world_hint is not None
+    by_name = {t.name: t.annotations.open_world_hint for t in tools}
+    assert by_name["search_recent_papers"] is True
+    assert by_name["papers_with_code"] is False

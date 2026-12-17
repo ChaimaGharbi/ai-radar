@@ -173,8 +173,8 @@ LATEST = "/repos/a/b/releases/latest"
 
 @pytest.fixture
 def no_token(monkeypatch):
-    # with RADAR_GITHUB_TOKEN in the shell, the identity would not be "anonymous"
-    monkeypatch.delenv("RADAR_GITHUB_TOKEN", raising=False)
+    # with GITHUB_TOKEN in the shell, the identity would not be "anonymous"
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
 
 @pytest.mark.anyio
@@ -211,9 +211,9 @@ async def test_304_answers_from_the_store(fresh_store, no_token):
 @pytest.mark.anyio
 async def test_rows_are_per_identity(fresh_store, monkeypatch):
     # Exercise 1: an ETag only works for the identity that received it
-    monkeypatch.setenv("RADAR_GITHUB_TOKEN", "token_one")
+    monkeypatch.setenv("GITHUB_TOKEN", "token_one")
     await call({"repo": "a/b"}, {LATEST: (200, RELEASE, {"etag": '"one"'})})
-    monkeypatch.setenv("RADAR_GITHUB_TOKEN", "token_two")
+    monkeypatch.setenv("GITHUB_TOKEN", "token_two")
     await call({"repo": "a/b"}, {LATEST: (200, RELEASE, {"etag": '"two"'})})
 
     assert len(fresh_store.rows) == 2
@@ -238,3 +238,11 @@ async def test_prereleases_are_cached_under_their_own_path(fresh_store, no_token
     assert result.structured_content["tag"] == "v2.4.0rc1"
     assert (await fresh_store.get("anonymous", "/repos/a/b/releases?per_page=5")).etag == '"list"'
     assert await fresh_store.get("anonymous", LATEST) is None     # the stable path is a different row
+
+
+@pytest.mark.anyio
+async def test_the_tool_declares_its_four_hints():
+    async with Client(server.mcp) as client:
+        tool = (await client.list_tools()).tools[0]
+    assert (tool.annotations.read_only_hint, tool.annotations.destructive_hint,
+            tool.annotations.idempotent_hint, tool.annotations.open_world_hint) == (True, False, True, True)
