@@ -501,8 +501,8 @@ async def test_papers_with_code_reads_the_store(fresh_source, paper_store):
 @pytest.mark.anyio
 async def test_papers_with_code_refuses_a_silly_window(fresh_source):
     async with Client(server.mcp) as client:
-        result = await client.call_tool("papers_with_code", {"days": 90})
-    assert result.is_error                                  # 30 days is the most the schema allows
+        result = await client.call_tool("papers_with_code", {"days": 400})
+    assert result.is_error
 
 
 @pytest.mark.anyio

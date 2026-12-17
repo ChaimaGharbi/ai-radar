@@ -154,11 +154,11 @@ class PapersWithCode(BaseModel):
 @mcp.tool(
     description="List recent arXiv papers whose authors named the code that goes with them, with the "
     "GitHub repositories they point at. Use this when asked which papers come with code, or which "
-    "repositories recent research uses. Links are read from the radar's own store and are built once a "
-    "night, so papers from today may not have their links yet."
+    "repositories recent research uses. Only papers the radar has collected can be found, and links are "
+    "built once a night, so papers from today may not have their links yet."
 )
 async def papers_with_code(
-    days: Annotated[int, Field(ge=1, le=30, description="how many days back, 1 to 30")] = 7,
+    days: Annotated[int, Field(ge=1, le=365, description="how many days back, 1 to 365")] = 7,
     category: Annotated[str | None, Field(pattern=CATEGORY_PATTERN, description="only this arXiv category, e.g. 'cs.CL'")] = None,
     max_results: Annotated[int, Field(ge=1, le=50, description="at most this many papers, 1 to 50")] = 10,
 ) -> PapersWithCode:
