@@ -113,6 +113,11 @@ class MemoryPaperStore:
     async def record_coverage(self, category, day, total, collected):
         self.coverage.append((category, day, total, collected))
 
+    async def papers_with_code(self, first, last, category, limit):
+        self.asked_with_code = (first, last, category, limit)
+        return [{"id": "2612.17171", "title": "ASSAY", "url": "http://arxiv.org/abs/2612.17171v1",
+                 "published": "2026-12-10T17:37:56+00:00", "repos": ["ymeng3/assay"]}][:limit]
+
 
 @pytest.fixture(autouse=True)
 def fresh_source():
@@ -476,3 +481,56 @@ async def test_store_search_finds_word_forms_and_cross_listed_papers(real_store)
     assert (await real_store.search("cs.AI", first, last, "robots", 10))[1] == 0
     assert (await real_store.search("cs.LG", first, last, None, 10))[1] == 1     # no keywords: the whole day
     assert (await real_store.search("cs.CL", DAY, DAY, None, 10))[1] == 0        # another day
+
+
+# --- papers that come with code (the first tool built on the edges) ---
+
+@pytest.mark.anyio
+async def test_papers_with_code_reads_the_store(fresh_source, paper_store):
+    server.http_transport = fake_arxiv(status=500)          # arXiv must not be touched
+    async with Client(server.mcp) as client:
+        result = await client.call_tool("papers_with_code", {"days": 7, "category": "cs.LG"})
+    assert not result.is_error
+    out = result.structured_content
+    assert out["found"] == 1
+    assert out["papers"][0]["repos"] == ["ymeng3/assay"]
+    assert paper_store.asked_with_code[2] == "cs.LG"
+    assert fresh_source.requests == 0
+
+
+@pytest.mark.anyio
+async def test_papers_with_code_refuses_a_silly_window(fresh_source):
+    async with Client(server.mcp) as client:
+        result = await client.call_tool("papers_with_code", {"days": 90})
+    assert result.is_error                                  # 30 days is the most the schema allows
+
+
+@pytest.mark.anyio
+@needs_db
+async def test_papers_with_code_against_postgres(real_store):
+    import psycopg
+    from psycopg.types.json import Jsonb
+    from items import save_edge
+    async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
+        for paper_id, cats, when in [("2612.1", ["cs.LG", "cs.AI"], "1 days"),
+                                     ("2612.2", ["cs.CL"], "2 days"),
+                                     ("2612.3", ["cs.LG"], "60 days")]:
+            await conn.execute(
+                """INSERT INTO items (source, external_id, title, url, published_at, raw)
+                   VALUES ('arxiv_paper', %s, %s, 'u', now() - make_interval(days => %s), %s)""",
+                (paper_id, f"Paper {paper_id}", int(when.split()[0]), Jsonb({"categories": cats})))
+        await save_edge(conn, "arxiv_paper", "2612.1", "github_repo", "b/two", "mentions_code", "arxiv_comment", "c")
+        await save_edge(conn, "arxiv_paper", "2612.1", "github_repo", "a/one", "mentions_code", "arxiv_comment", "c")
+        await save_edge(conn, "arxiv_paper", "2612.2", "github_repo", "a/one", "mentions_code", "arxiv_comment", "c")
+        await save_edge(conn, "arxiv_paper", "2612.3", "github_repo", "old/repo", "mentions_code", "arxiv_comment", "c")
+
+    today = datetime.now(timezone.utc).date()
+    week = (today - timedelta(days=7), today)
+    rows = await real_store.papers_with_code(*week, None, 10)
+    assert [r["id"] for r in rows] == ["2612.1", "2612.2"]        # the 60-day-old one is outside
+    assert rows[0]["repos"] == ["a/one", "b/two"]                 # both repos of one paper, in one row
+
+    only_lg = await real_store.papers_with_code(*week, "cs.LG", 10)
+    assert [r["id"] for r in only_lg] == ["2612.1"]               # cross-listed paper found by either category
+
+    assert await real_store.top_repos(*week, 10) == [("a/one", 2), ("b/two", 1)]   # not the 60-day-old repo

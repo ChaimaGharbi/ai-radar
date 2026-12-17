@@ -128,6 +128,43 @@ class PaperStore:
             papers = [row[0] for row in await cur.fetchall()]
         return papers, total
 
+    async def papers_with_code(self, first: date, last: date, category: str | None,
+                               limit: int) -> list[dict]:
+        """Papers of these days whose authors named their code, newest first, one row per paper."""
+        start, end = day_bounds(first, last)
+        async with await self._connect() as conn:
+            cur = await conn.execute(
+                """SELECT i.external_id, i.title, i.url, i.published_at,
+                          array_agg(DISTINCT e.to_id) AS repos
+                   FROM items i
+                   JOIN edges e ON e.from_source = i.source AND e.from_id = i.external_id
+                   WHERE i.source = 'arxiv_paper' AND e.kind = 'mentions_code'
+                     AND i.published_at >= %(start)s AND i.published_at < %(end)s
+                     AND (%(category)s::text IS NULL OR i.raw->'categories' ? %(category)s)
+                   GROUP BY i.external_id, i.title, i.url, i.published_at
+                   ORDER BY i.published_at DESC, i.external_id   -- a tiebreak, so the same question gives the same answer
+                   LIMIT %(limit)s""",
+                {"start": start, "end": end, "category": category or None, "limit": limit},
+            )
+            rows = await cur.fetchall()
+        return [{"id": r[0], "title": r[1], "url": r[2], "published": r[3].isoformat(), "repos": sorted(r[4])}
+                for r in rows]
+
+    async def top_repos(self, first: date, last: date, limit: int) -> list[tuple[str, int]]:
+        """Which repos the papers of these days point at most: what the watch list is missing."""
+        start, end = day_bounds(first, last)
+        async with await self._connect() as conn:
+            cur = await conn.execute(
+                """SELECT e.to_id, count(DISTINCT e.from_id) AS papers
+                   FROM edges e
+                   JOIN items i ON e.from_source = i.source AND e.from_id = i.external_id
+                   WHERE e.kind = 'mentions_code'
+                     AND i.published_at >= %s AND i.published_at < %s
+                   GROUP BY e.to_id ORDER BY papers DESC, e.to_id LIMIT %s""",
+                (start, end, limit),
+            )
+            return [(r[0], r[1]) for r in await cur.fetchall()]
+
     async def save_papers(self, papers) -> int:
         """Save Paper objects (from arxiv.py). Returns how many were new."""
         new = 0

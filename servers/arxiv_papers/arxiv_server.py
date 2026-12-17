@@ -18,7 +18,7 @@ from items import PaperStore   # noqa: E402  the radar's store, shared with the 
 
 mcp = MCPServer(
     "c-radar-arxiv",
-    version="0.2.0",
+    version="0.3.0",
     cache_hints={"tools/list": CacheHint(ttl_ms=60 * 60 * 1000, scope="public")},
 )
 
@@ -135,6 +135,38 @@ async def live_papers(client, src, category, keywords, days, max_results, now):
     except httpx.TimeoutException:
         raise ToolError(f"arXiv did not answer within {TIMEOUT_S:.0f} seconds, so papers are unavailable right now. "
                         "Do not call this tool again in this conversation: tell the user arXiv is unavailable.")
+
+
+class PaperCode(BaseModel):
+    id: str
+    title: str
+    url: str
+    published: str
+    repos: list[str]      # what the authors named as their code, lowercase 'owner/name'
+
+
+class PapersWithCode(BaseModel):
+    query: str
+    found: int
+    papers: list[PaperCode]
+
+
+@mcp.tool(
+    description="List recent arXiv papers whose authors named the code that goes with them, with the "
+    "GitHub repositories they point at. Use this when asked which papers come with code, or which "
+    "repositories recent research uses. Links are read from the radar's own store and are built once a "
+    "night, so papers from today may not have their links yet."
+)
+async def papers_with_code(
+    days: Annotated[int, Field(ge=1, le=30, description="how many days back, 1 to 30")] = 7,
+    category: Annotated[str | None, Field(pattern=CATEGORY_PATTERN, description="only this arXiv category, e.g. 'cs.CL'")] = None,
+    max_results: Annotated[int, Field(ge=1, le=50, description="at most this many papers, 1 to 50")] = 10,
+) -> PapersWithCode:
+    _, store = await get_source_and_store()
+    first, last = window(days, datetime.now(timezone.utc))
+    rows = await store.papers_with_code(first, last, category, max_results)
+    query = f"last {days} day(s)" + (f", {category}" if category else "")
+    return PapersWithCode(query=query, found=len(rows), papers=[PaperCode(**row) for row in rows])
 
 
 def to_out(p: Paper) -> PaperOut:
