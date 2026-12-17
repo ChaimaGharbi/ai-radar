@@ -31,19 +31,6 @@ MAX_ATTEMPTS = 3
 MAX_WAIT_S = 30.0
 FRESH_FOR = timedelta(hours=6)
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS arxiv_cache (
-    query      text        PRIMARY KEY,           -- the exact search sent to arXiv
-    papers     jsonb       NOT NULL,              -- the parsed answer
-    total      integer     NOT NULL,              -- how many papers match in all
-    fetched_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS rate_limits (
-    host            text        PRIMARY KEY,      -- one row per API with a shared limit
-    last_request_at timestamptz NOT NULL DEFAULT 'epoch'
-);
-INSERT INTO rate_limits (host) VALUES ('export.arxiv.org') ON CONFLICT DO NOTHING;
-"""
 
 
 @dataclass
@@ -130,8 +117,9 @@ class ArxivSource:
         return await psycopg.AsyncConnection.connect(self.url, autocommit=True)
 
     async def setup(self) -> None:
+        """The schema comes from sql/migrations, applied by common/migrate.py, not from here."""
         async with await self._connect() as conn:
-            await conn.execute(SCHEMA)
+            await conn.execute("SELECT 1")
 
     async def cached(self, query: str) -> tuple[list[Paper], int] | None:
         async with await self._connect() as conn:

@@ -9,49 +9,6 @@ from datetime import date, datetime, time, timedelta, timezone
 import psycopg
 from psycopg.types.json import Jsonb
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS items (
-    source        text        NOT NULL,  -- 'github_release' or 'arxiv_paper'
-    external_id   text        NOT NULL,  -- 'owner/name@tag' or the arXiv id: the same thing seen twice is one row
-    title         text        NOT NULL,
-    url           text        NOT NULL,  -- where it came from (provenance)
-    published_at  timestamptz,           -- when the source says it happened
-    first_seen_at timestamptz NOT NULL DEFAULT now(),  -- when the radar first saw it: never changes
-    last_seen_at  timestamptz NOT NULL DEFAULT now(),  -- when the radar last saw it
-    raw           jsonb       NOT NULL,  -- the source's own data, to reprocess later without asking again
-    PRIMARY KEY (source, external_id)
-);
--- words of the title and abstract, reduced to their root ("agents" -> "agent"), kept up to date by Postgres
-ALTER TABLE items ADD COLUMN IF NOT EXISTS search tsvector GENERATED ALWAYS AS (
-    to_tsvector('english'::regconfig, title || ' ' || coalesce(raw->>'summary', ''))
-) STORED;
-CREATE INDEX IF NOT EXISTS items_search ON items USING gin (search);
-CREATE INDEX IF NOT EXISTS items_published ON items (source, published_at);
-
--- a link between two things the radar knows about. The target does not have to be collected:
--- "which repos do papers link to" is how the watch list grows (C-05 decision, 2026-12-14)
-CREATE TABLE IF NOT EXISTS edges (
-    from_source   text        NOT NULL,   -- 'arxiv_paper'
-    from_id       text        NOT NULL,   -- '2612.17171'
-    to_source     text        NOT NULL,   -- 'github_repo'
-    to_id         text        NOT NULL,   -- 'ymeng3/assay', lowercase
-    kind          text        NOT NULL,   -- 'mentions_code'
-    found_by      text        NOT NULL,   -- 'arxiv_comment': how it was found, so a wrong rule can be undone
-    evidence      text,                   -- the text it came from, to check by eye
-    first_seen_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (from_source, from_id, to_source, to_id, kind)
-);
-CREATE INDEX IF NOT EXISTS edges_to ON edges (to_source, to_id);
-
-CREATE TABLE IF NOT EXISTS arxiv_coverage (
-    category     text        NOT NULL,
-    day          date        NOT NULL,   -- papers submitted on this UTC day
-    total        integer     NOT NULL,   -- how many arXiv said exist
-    collected    integer     NOT NULL,   -- how many we saved
-    collected_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (category, day)
-);
-"""
 
 # a day counts as covered if it was collected completely in the last 24 hours,
 # or collected completely at least 3 days after it ended (late papers have shown up by then)
@@ -100,8 +57,9 @@ class PaperStore:
         return await psycopg.AsyncConnection.connect(self.url, autocommit=True)
 
     async def setup(self) -> None:
+        """The schema comes from sql/migrations, applied by common/migrate.py, not from here."""
         async with await self._connect() as conn:
-            await conn.execute(SCHEMA)
+            await conn.execute("SELECT 1")
 
     async def covers(self, category: str, first: date, last: date) -> bool:
         wanted = (last - first).days + 1

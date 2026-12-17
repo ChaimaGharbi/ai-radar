@@ -39,13 +39,6 @@ DB_WAIT_S = 5.0
 RESUME = False
 ARXIV_DAYS = 3   # today and the 3 days before: late papers for earlier days get picked up
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS collector_runs (
-    started_at  timestamptz PRIMARY KEY,
-    seconds     real        NOT NULL,
-    summary     jsonb       NOT NULL
-);
-"""
 
 
 @dataclass
@@ -159,7 +152,6 @@ async def main(days_back: int | None = None) -> Stats:
     await source.setup()
     await papers.setup()
     async with await psycopg.AsyncConnection.connect(url, autocommit=True) as conn:
-        await conn.execute(SCHEMA)
         await collect_github(conn, store, stats)
         await collect_arxiv(papers, source, stats, days_back or ARXIV_DAYS)
         seconds = time.monotonic() - started

@@ -42,8 +42,8 @@ def fake_github(request):
 async def clean_db(monkeypatch, tmp_path):
     monkeypatch.delenv("RADAR_GITHUB_TOKEN", raising=False)
     async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
-        for table in ("items", "collector_runs", "github_cache", "arxiv_cache", "arxiv_coverage"):
-            await conn.execute(f"DROP TABLE IF EXISTS {table}")
+        # emptied, not dropped: the tables come from the migrations, nothing recreates them at runtime
+        await conn.execute("TRUNCATE items, collector_runs, github_cache, arxiv_cache, arxiv_coverage")
     # 3 repos instead of the real list: two exist, one doesn't
     (tmp_path / "collector").mkdir()
     (tmp_path / "collector/github_repos.txt").write_text("a/one\nb/two  # a comment\n\nnobody/nothing\n")

@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 sys.path[:0] = [str(Path(__file__).resolve().parent.parent / "common"), str(Path(__file__).resolve().parent)]
 import triage_repos                       # noqa: E402
-from items import SCHEMA, save_edge       # noqa: E402
+from items import save_edge              # noqa: E402
 
 URL = os.environ.get("DATABASE_URL")
 needs_db = pytest.mark.skipif(URL is None, reason="needs Postgres")
@@ -71,8 +71,6 @@ async def seeded(monkeypatch, tmp_path):
     monkeypatch.setattr(triage_repos, "ROOT", tmp_path)
     monkeypatch.setattr(triage_repos, "http_transport", httpx.MockTransport(fake_github))
     async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
-        await conn.execute(SCHEMA)
-        await conn.execute(triage_repos.SCHEMA)
         await conn.execute("TRUNCATE items, edges, repo_candidates")
         for paper, authors in [("p1", ["Ada"]), ("p2", ["Grace"]), ("p3", ["Ada"])]:
             await conn.execute(

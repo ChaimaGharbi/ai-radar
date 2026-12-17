@@ -15,7 +15,9 @@ LOG="logs/collect-$(date -u +%Y-%m).log"   # one file per month, so it never gro
 
 {
   echo "=== $(date -u +%FT%TZ) start ${*:-}"
+  .venv/bin/python common/migrate.py          # schema first: nothing else creates tables
   .venv/bin/python collector/collect.py "$@"
   .venv/bin/python linker/build_edges.py      # link what was just collected
+  .venv/bin/python collector/triage_repos.py --limit 100   # ask GitHub about new candidates; promotion stays manual
   echo "=== $(date -u +%FT%TZ) done"
 } >> "$LOG" 2>&1

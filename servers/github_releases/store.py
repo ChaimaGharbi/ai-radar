@@ -9,17 +9,6 @@ from dataclasses import dataclass
 import psycopg
 from psycopg.types.json import Jsonb
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS github_cache (
-    identity   text        NOT NULL,  -- who asked: 'anonymous' or 'sha256:' + hash of the token
-    path       text        NOT NULL,  -- what was asked, e.g. /repos/a/b/releases/latest
-    etag       text,                  -- GitHub's fingerprint of the answer, can be missing
-    body       jsonb       NOT NULL,  -- the last full answer (a 304 has none)
-    fetched_at timestamptz NOT NULL DEFAULT now(),  -- last 200: when the body last came in
-    checked_at timestamptz NOT NULL DEFAULT now(),  -- last 200 or 304: when GitHub last confirmed it
-    PRIMARY KEY (identity, path)
-)
-"""
 
 
 def identity_of(token: str | None) -> str:
@@ -45,8 +34,9 @@ class Store:
         return await psycopg.AsyncConnection.connect(self.url, autocommit=True)
 
     async def setup(self) -> None:
+        """The schema comes from sql/migrations, applied by common/migrate.py, not from here."""
         async with await self._connect() as conn:
-            await conn.execute(SCHEMA)
+            await conn.execute("SELECT 1")
 
     async def get(self, identity: str, path: str) -> Cached | None:
         async with await self._connect() as conn:

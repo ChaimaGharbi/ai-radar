@@ -8,8 +8,8 @@ import pytest
 from psycopg.types.json import Jsonb
 
 sys.path[:0] = [str(Path(__file__).resolve().parent.parent / "common"), str(Path(__file__).resolve().parent)]
-import build_edges                      
-from items import SCHEMA                # noqa: E402
+import build_edges                      # noqa: E402
+
 
 URL = os.environ.get("DATABASE_URL")
 needs_db = pytest.mark.skipif(URL is None, reason="needs Postgres: docker compose up -d, then set DATABASE_URL")
@@ -23,7 +23,6 @@ def anyio_backend():
 @pytest.fixture
 async def clean():
     async with await psycopg.AsyncConnection.connect(URL, autocommit=True) as conn:
-        await conn.execute(SCHEMA)
         await conn.execute("TRUNCATE items, edges")
         for paper_id, comment in [
             ("2612.1", "17 pages. Code: https://github.com/Owner/Repo"),

@@ -20,8 +20,8 @@ import psycopg
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "common"), str(ROOT / "linker")]
 
-from items import SCHEMA, save_edge  
-from links import github_repos    
+from items import save_edge   # noqa: E402
+from links import github_repos        # noqa: E402
 
 
 async def build(url: str, days: int | None = None) -> dict:
@@ -33,7 +33,6 @@ async def build(url: str, days: int | None = None) -> dict:
         params.append(days)
 
     async with await psycopg.AsyncConnection.connect(url, autocommit=True) as conn:
-        await conn.execute(SCHEMA)
         cur = await conn.execute(f"SELECT external_id, raw->>'comment' FROM items WHERE {where}", params)
         for paper_id, comment in await cur.fetchall():
             counts["papers_with_comment"] += 1

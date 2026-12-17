@@ -21,20 +21,6 @@ import psycopg
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "common")]
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS repo_candidates (
-    repo                 text PRIMARY KEY,
-    papers               integer NOT NULL,
-    independent_papers   integer NOT NULL,
-    stars                integer,
-    pushed_at            timestamptz,
-    has_release          boolean,
-    archived             boolean,
-    is_fork              boolean,
-    missing              boolean NOT NULL DEFAULT false,
-    checked_at           timestamptz
-);
-"""
 
 PUSHED_WITHIN_DAYS = 90
 MIN_INDEPENDENT_PAPERS = 2
@@ -127,7 +113,6 @@ async def check(url: str, limit: int) -> dict:
     watched = watch_list()
     counts = {"checked": 0, "missing": 0, "skipped": 0}
     async with await psycopg.AsyncConnection.connect(url, autocommit=True) as conn:
-        await conn.execute(SCHEMA)
         found = await candidates(conn, watched)
         for repo, (papers, independent) in found.items():
             await conn.execute(
@@ -163,7 +148,6 @@ async def check(url: str, limit: int) -> dict:
 async def promote(url: str) -> list[dict]:
     now = datetime.now(timezone.utc)
     async with await psycopg.AsyncConnection.connect(url, autocommit=True) as conn:
-        await conn.execute(SCHEMA)
         cur = await conn.execute(
             """SELECT repo, papers, independent_papers, stars, pushed_at, has_release, archived, is_fork, missing
                FROM repo_candidates WHERE checked_at IS NOT NULL
